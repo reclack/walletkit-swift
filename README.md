@@ -124,6 +124,22 @@ Or pin a branch or a commit, for a fix that is merged but not tagged:
 In Xcode: **File → Add Package Dependencies**, then paste the repository
 url.
 
+Then pick the products you want. The kit carries no wallet SDK, so taking
+`ReclackWalletKit` alone links none of them, and adding Coinbase does not also
+link WalletConnect.
+
+| Product | What it is | Behind it |
+|---------|-----------|-----------|
+| `ReclackWalletKit` | The kit: sessions, checkout, payments, the picker | Foundation only |
+| `ReclackWalletKitCoinbase` | Coinbase Wallet, and the Base app | [wallet-mobile-sdk](https://github.com/MobileWalletProtocol/wallet-mobile-sdk) |
+| `ReclackWalletKitWalletConnect` | MetaMask, Rainbow, Trust, and the rest of the relay | [reown-swift](https://github.com/reown-com/reown-swift) |
+| `ReclackWalletKitPhantom` | Phantom, on Solana | Phantom's deep links, over [TweetNaCl](https://github.com/bitmark-inc/tweetnacl-swiftwrap) |
+
+The three transport products are iOS only. They say so per dependency rather
+than in the package's platform floor, so the kit keeps building and testing on
+a Mac: what a transport does is open another app on a phone, which a Mac has
+none of.
+
 ## Use
 
 ```swift
@@ -213,9 +229,152 @@ Detection is best effort. iOS answers only for schemes in
 and is offered anyway: one somebody holds that we failed to detect must still
 be reachable.
 
-The transports themselves live in
-[`ReclackWalletKitConnectors`](../walletkit-swift-connectors), a package of
-its own, so an app that brought its own wallet SDK links none of them.
+The transports themselves are separate products in this package, so an app
+that brought its own wallet SDK links none of them. See below.
+
+## The transports
+
+### Coinbase
+
+```swift
+let connector = CoinbaseWalletConnector(
+    callback: URL(string: "https://wallet.yourapp.com/connect/")!,
+    chainId: 8453,
+    rpcUrl: URL(string: "https://mainnet.base.org")
+)
+
+let kit = ReclackWalletKit(
+    baseURL: URL(string: "https://api.reclack.com")!,
+    connector: connector
+)
+let result = try await kit.connectAndSignIn()
+```
+
+Hand it the incoming link, from wherever your app receives one:
+
+```swift
+.onOpenURL { url in CoinbaseWalletConnector.complete(url) }
+```
+
+#### Two pieces of setup no package can do for you
+
+1. **`cbwallet` in `LSApplicationQueriesSchemes`**, or `isInstalled` always
+   answers false.
+2. **A universal link your app owns**, passed as `callback`, served with an
+   `apple-app-site-association` that claims its path. For Coinbase this is not
+   optional: their callback is that link, not a scheme. A `cbwallet://` host
+   with no association file opens their app to a screen that does nothing.
+
+Coinbase ended WalletConnect support, which is why this exists at all. Their
+Mobile Wallet Protocol is an encrypted envelope inside a structured payload,
+and a client written from the shape of the problem rather than from theirs
+opens their app to a blank screen. Theirs knows the format, so it writes it.
+
+### WalletConnect
+
+```swift
+let connector = WalletConnectConnector(
+    projectId: "…",                      // from a Reown account
+    identity: identity,                  // how you appear in the prompt
+    appGroup: "group.com.yourapp",       // see below, this one bites
+    walletScheme: "metamask://",         // the wallet the person picked
+    walletName: "MetaMask",
+    chainId: 8453
+)
+```
+
+`walletScheme` and `walletName` come from the kit's picker, so the connector is
+built after the choice rather than before it:
+
+```swift
+let catalog = await WalletCatalog(client: client).fetch()
+
+guard let wallet = await showWalletPicker(
+    wallets: catalog,
+    installed: installedWallets(catalog),
+    from: viewController
+) else { return }
+
+let connector = WalletConnectConnector(
+    projectId: projectId,
+    identity: identity,
+    appGroup: appGroup,
+    walletScheme: wallet.scheme,
+    walletName: wallet.name
+)
+```
+
+No modal, deliberately. AppKit ships a wallet picker of its own, so choosing
+MetaMask in the kit's sheet would open a second sheet to choose it again. This
+takes the pairing the relay hands back and deep-links the chosen wallet with
+it, which is all AppKit's sheet was doing after the tap. The browser package
+carries the same note beside `showQrModal: false`.
+
+#### Three pieces of setup, and the first will crash your app
+
+1. **An App Group**, passed as `appGroup`, with the capability enabled on the
+   App ID and the identifier in your entitlements. Their SDK calls
+   `UserDefaults(suiteName:)` on it and `fatalError`s when that returns nil,
+   and it keys the keychain on it too. A wrong one is not a warning.
+2. **Every wallet's scheme in `LSApplicationQueriesSchemes`**, or the kit's
+   picker reports nothing installed on a phone full of wallets.
+3. **A `projectId`** from a Reown account. The relay refuses the socket
+   without one.
+
+#### What this library supplies so your app does not have to
+
+Their SDK asks every app for two things it does not ship, and their own
+examples answer with four dependencies. Both are in here instead:
+
+* **The relay socket.** `WebSocketFactory` has no implementation in their
+  package; their examples use Starscream. URLSession has carried web sockets
+  since iOS 13, so `RelaySocketFactory` is built on that and the dependency
+  buys nothing.
+* **A `CryptoProvider`.** `Sign.configure(crypto:)` demands one, and in 2.4.x
+  nothing on the dapp path calls it: their own `SignClientFactory` takes the
+  parameter and never reads it. `keccak256` here is real and checked against
+  published vectors anyway, because a trap that is never sprung is still a
+  trap. `recoverPubKey` throws, and says why: Reclack's engine recovers the
+  signer, which is where that check belongs. A client that verifies its own
+  signature proves nothing.
+
+The dependency is pinned to the minor, not `from`: their 2.x minors have moved
+the dapp API more than once, and a wallet that stops connecting is not
+something to find out about from a user.
+
+### Phantom
+
+```swift
+let connector = PhantomWalletConnector(redirectScheme: "yourapp://phantom")
+```
+
+```swift
+.onOpenURL { url in connector.complete(url) }
+```
+
+Not WalletConnect: Phantom never offered it, so a picker that assumes a relay
+opens Phantom to a screen that does nothing. This speaks the protocol Phantom
+publishes, which is a browser-style hand-off with an encrypted envelope each
+way: the app makes an X25519 keypair, sends the public half in a link, and
+Phantom answers with its own plus a payload sealed to the shared secret.
+
+NaCl box, through TweetNaCl's own reference C. CryptoKit has the X25519 half
+and not the XSalsa20-Poly1305 half, and hand-rolling that half for a payments
+SDK is not a trade worth making.
+
+A link for a request nobody is waiting on is dropped rather than acted on:
+`complete(_:)` answers the request that opened it or nothing. An app that acts
+on any link it is sent is an app anybody can drive.
+
+Signing in works today. Paying does not: nothing in Reclack settles on Solana
+yet, so `sendTransaction` throws `.unavailable` and says so.
+
+Two pieces of setup:
+
+1. **`phantom` in `LSApplicationQueriesSchemes`**, or the picker reports it
+   missing on a phone that has it.
+2. **A scheme your app handles**, passed as `redirectScheme`, with
+   `complete(_:)` called from wherever links arrive.
 
 ## Where the session lives
 
@@ -368,5 +527,13 @@ swift test
 ```
 
 Tests run against a stubbed `URLProtocol`, so they need neither a server nor a
-wallet. They build on macOS as well as iOS, which is why nothing in the target
-imports UIKit.
+wallet. The kit and the pure halves of the transports build and test on macOS,
+which is why everything touching UIKit is behind `canImport`.
+
+The transports' own tests need a simulator, because the SDKs they wrap are iOS
+only:
+
+```sh
+xcodebuild -scheme ReclackWalletKit-Package \
+  -destination 'platform=iOS Simulator,name=iPhone 16' test
+```
