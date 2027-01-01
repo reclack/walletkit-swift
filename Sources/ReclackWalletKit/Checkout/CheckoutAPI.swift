@@ -110,7 +110,7 @@ public struct CheckoutAPI: Sendable {
     @MainActor
     private func open(_ url: URL, _ mode: CheckoutLaunchMode) -> Bool {
         #if canImport(UIKit) && canImport(SafariServices) && !os(watchOS)
-        guard mode == .inApp, let presenter = Self.topViewController() else {
+        guard mode == .inApp, let presenter = topViewController() else {
             #if canImport(UIKit)
             UIApplication.shared.open(url)
             return true
@@ -126,16 +126,4 @@ public struct CheckoutAPI: Sendable {
         return false
         #endif
     }
-
-    #if canImport(UIKit) && !os(watchOS)
-    /// Whatever is on screen, so the tab appears over it rather than under.
-    static func topViewController() -> UIViewController? {
-        let scene = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive }
-        var top = scene?.windows.first { $0.isKeyWindow }?.rootViewController
-        while let presented = top?.presentedViewController { top = presented }
-        return top
-    }
-    #endif
 }
