@@ -1,3 +1,7 @@
 .build/
 .swiftpm/
 .DS_Store
+# A library's resolved versions are its own, not its consumers': SwiftPM
+# resolves from the manifest for anything that depends on this, so a tracked
+# copy only ever conflicts.
+Package.resolved
