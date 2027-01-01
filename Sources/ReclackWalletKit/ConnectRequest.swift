@@ -120,16 +120,24 @@ public struct ConnectResult: Sendable {
         chainId: Int,
         connector: String,
         family: ChainFamily = .evm,
-        balances: [AssetBalance] = []
+        balances: [AssetBalance] = [],
+        chain: String = ""
     ) {
         self.address = address
         self.chainId = chainId
         self.connector = connector
         self.family = family
         self.balances = balances
+        self.chain = chain
     }
 
     public let address: String
+
+    /// The chain as a CAIP-2 id. The one to read on Solana, which has no
+    /// numeric id at all.
+    public let chain: String
+
+    /// Zero where the family has no numeric id.
     public let chainId: Int
 
     /// How the wallet named itself, for the person's recognition. Never used

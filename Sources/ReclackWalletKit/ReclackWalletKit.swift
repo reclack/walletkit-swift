@@ -40,8 +40,9 @@ public final class ReclackWalletKit: Sendable {
         if let address = await connector.address {
             connection = WalletConnection(
                 address: address,
-                chainId: await connector.chainId ?? 0,
-                connector: await connector.name
+                chain: await connector.chain ?? "",
+                connector: await connector.name,
+                family: await connector.family
             )
         } else {
             connection = try await connector.connect()
@@ -57,7 +58,9 @@ public final class ReclackWalletKit: Sendable {
     public func signIn(_ connection: WalletConnection) async throws -> SignInResult {
         let challenge = try await client.challenge(
             address: connection.address,
-            chainId: connection.chainId == 0 ? nil : connection.chainId
+            chainId: connection.chainId,
+            family: connection.family,
+            chain: connection.chain
         )
         let signature = try await sign(challenge.message)
         return try await client.verify(
@@ -74,16 +77,26 @@ public final class ReclackWalletKit: Sendable {
         guard let address = await connector.address else {
             throw WalletKitError(.walletNotConnected, "Connect a wallet before adding it.")
         }
+        // Built rather than read field by field, so the numeric id comes
+        // from the same place it does at sign-in: the CAIP-2 chain.
+        let connection = WalletConnection(
+            address: address,
+            chain: await connector.chain ?? "",
+            connector: await connector.name,
+            family: await connector.family
+        )
         let challenge = try await client.challenge(
             address: address,
-            chainId: await connector.chainId
+            chainId: connection.chainId,
+            family: connection.family,
+            chain: connection.chain
         )
         let signature = try await sign(challenge.message)
         return try await client.linkWallet(
             address: address,
             message: challenge.message,
             signature: signature,
-            connector: await connector.name,
+            connector: connection.connector,
             label: label
         )
     }

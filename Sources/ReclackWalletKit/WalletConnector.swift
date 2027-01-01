@@ -2,17 +2,46 @@ import Foundation
 
 /// A connected wallet, as the connector sees it.
 public struct WalletConnection: Sendable, Equatable {
-    public init(address: String, chainId: Int64, connector: String) {
+    public init(
+        address: String,
+        chain: String,
+        connector: String,
+        family: ChainFamily = .evm
+    ) {
         self.address = address
-        self.chainId = chainId
+        self.chain = chain
         self.connector = connector
+        self.family = family
     }
 
     public let address: String
-    public let chainId: Int64
+
+    /// The chain, as a CAIP-2 id: "eip155:8453", "solana:mainnet".
+    ///
+    /// A string rather than a number because not every chain has a numeric
+    /// id. Solana names its clusters, and an integer cannot hold one.
+    public let chain: String
+
     /// How the wallet named itself, for the person's recognition. Never used to
     /// decide anything.
     public let connector: String
+
+    /// Which address shape this is.
+    public let family: ChainFamily
+
+    /// The numeric chain id where there is one, else nil.
+    public var chainId: Int64? {
+        guard family == .evm, let tail = chain.split(separator: ":").last else {
+            return nil
+        }
+        return Int64(tail)
+    }
+
+    /// 0x1234…abcd.
+    public var short: String {
+        guard address.count > 10 else { return address }
+        return "\(address.prefix(6))…\(address.suffix(4))"
+    }
 }
 
 /// How the app introduces itself in a wallet's approval prompt.
@@ -50,8 +79,11 @@ public struct WalletAppIdentity: Sendable {
 public protocol WalletConnector: Sendable {
     /// The connected address, lowercased, or nil when nothing is connected.
     var address: String? { get async }
-    /// The chain the wallet is on, or nil when disconnected.
-    var chainId: Int64? { get async }
+    /// The chain the wallet is on as a CAIP-2 id, or nil when disconnected.
+    var chain: String? { get async }
+    /// Which address shape this connector speaks. Defaulted to evm, so a
+    /// connector written before Solana existed still conforms.
+    var family: ChainFamily { get async }
     /// How the wallet named itself.
     var name: String { get async }
 
@@ -67,6 +99,8 @@ public protocol WalletConnector: Sendable {
 }
 
 public extension WalletConnector {
+    var family: ChainFamily { get async { .evm } }
+
     /// Asks the wallet to send a transaction, returning its hash.
     ///
     /// A hash is a submission, never a payment: what makes it a payment is
@@ -111,10 +145,13 @@ public extension WalletConnector {
             let connection = try await connect()
             let result = ConnectResult(
                 address: connection.address,
-                chainId: Int(connection.chainId),
+                chainId: Int(connection.chainId ?? 0),
                 connector: connection.connector,
-                family: request.family,
-                balances: await balances(of: connection.address, for: request)
+                // What connected, not what was asked for: a wallet that came
+                // back on another family is a fact the screen has to show.
+                family: connection.family,
+                balances: await balances(of: connection.address, for: request),
+                chain: connection.chain
             )
             onConnect?(result)
             return result

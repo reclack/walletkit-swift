@@ -57,9 +57,23 @@ public actor ReclackClient {
 
     // MARK: - Auth
 
-    public func challenge(address: String, chainId: Int64? = nil) async throws -> Challenge {
-        var body: [String: Any] = ["address": address]
-        if let chainId { body["chain_id"] = chainId }
+    /// Mints the message a wallet will sign.
+    ///
+    /// The family is always sent and the CAIP-2 chain only on Solana: on EVM
+    /// the numeric id names the chain, and a stray `chain` there is ignored
+    /// rather than reconciled.
+    public func challenge(
+        address: String,
+        chainId: Int64? = nil,
+        family: ChainFamily = .evm,
+        chain: String? = nil
+    ) async throws -> Challenge {
+        var body: [String: Any] = [
+            "address": address,
+            "chain_family": family.rawValue,
+        ]
+        if let chainId, family == .evm { body["chain_id"] = chainId }
+        if family == .svm, let chain, !chain.isEmpty { body["chain"] = chain }
         return try await send(.post, "/v1/auth/challenge", body: body, authenticated: false)
     }
 
@@ -91,6 +105,22 @@ public actor ReclackClient {
             // A session Reclack has already ended is the state being asked for.
         }
         try forget()
+    }
+
+    // MARK: - Catalogue
+
+    /// The wallets this app can offer, as public configuration describes them.
+    ///
+    /// Unauthenticated: a picker has to be drawn before anybody has signed in,
+    /// which is the whole point of the row being public.
+    public func walletCatalog() async throws -> [CatalogWallet] {
+        let rows: CatalogRows = try await send(
+            .get,
+            "/v1/configurations",
+            authenticated: false,
+            query: ["name": "wallets"]
+        )
+        return rows.data.first?.value ?? []
     }
 
     // MARK: - Account
@@ -264,7 +294,8 @@ public actor ReclackClient {
         _ path: String,
         body: [String: Any]? = nil,
         authenticated: Bool = true,
-        headers: [String: String]? = nil
+        headers: [String: String]? = nil,
+        query: [String: String]? = nil
     ) async throws -> T {
         var token: String?
         if authenticated {
@@ -277,7 +308,8 @@ public actor ReclackClient {
         }
 
         var (data, status) = try await perform(
-            method, path, body: body, token: token, headers: headers
+            method, path, body: body, token: token, headers: headers,
+            query: query
         )
 
         // A 401 means the access token died in flight, so the session is
@@ -290,7 +322,8 @@ public actor ReclackClient {
                     path,
                     body: body,
                     token: refreshed.accessToken,
-                    headers: headers
+                    headers: headers,
+                    query: query
                 )
             }
         }
@@ -311,10 +344,12 @@ public actor ReclackClient {
         _ path: String,
         body: [String: Any]?,
         token: String?,
-        headers: [String: String]? = nil
+        headers: [String: String]? = nil,
+        query: [String: String]? = nil
     ) async throws -> (Data, Int) {
         let request = try build(
-            method, path, body: body, token: token, headers: headers
+            method, path, body: body, token: token, headers: headers,
+            query: query
         )
         do {
             let (data, response) = try await session.data(for: request)
@@ -332,9 +367,22 @@ public actor ReclackClient {
         _ path: String,
         body: [String: Any]?,
         token: String?,
-        headers: [String: String]? = nil
+        headers: [String: String]? = nil,
+        query: [String: String]? = nil
     ) throws -> URLRequest {
-        var request = URLRequest(url: baseURL.appendingPathComponent(path))
+        // Built with components rather than appended to the path:
+        // appendingPathComponent percent-encodes a "?", which would send the
+        // query as part of the path and read as a route that does not exist.
+        var url = baseURL.appendingPathComponent(path)
+        if let query, !query.isEmpty,
+            var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            parts.queryItems = query
+                .sorted { $0.key < $1.key }
+                .map { URLQueryItem(name: $0.key, value: $0.value) }
+            url = parts.url ?? url
+        }
+
+        var request = URLRequest(url: url)
         request.httpMethod = method.rawValue
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let appName { request.setValue(appName, forHTTPHeaderField: "Reclack-Client") }
