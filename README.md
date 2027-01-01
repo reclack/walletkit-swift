@@ -181,6 +181,42 @@ somebody they are broke.
 There is no `variant`. A wallet picker on a phone is a sheet, so the choice
 the browser package offers between inline and modal does not arise.
 
+## Which wallet
+
+The catalogue is public configuration, so a wallet that changes its scheme
+does not need an app release, and the picker is drawn here rather than by a
+connector SDK: a sheet that lists a wallet it cannot reach is worse than one
+that lists fewer.
+
+```swift
+let wallets = await WalletCatalog(client: kit.client).fetch()
+let chosen = await showWalletPicker(
+    wallets: wallets,
+    installed: installedWallets(wallets),
+    family: .evm,
+    theme: WalletKitTheme(mode: .system, brand: "#5B5BD6")
+)
+```
+
+Five wallets and a door to the rest, installed ones first, each with its
+artwork bundled: a picker that fetches sixty-eight images shows sixty-eight
+grey squares on a slow connection. A wallet with a transport this build does
+not have is drawn and disabled rather than hidden, and one that is not on the
+phone sends somebody to the store instead of into a dead handshake.
+
+In a SwiftUI app, present `WalletPicker` yourself and skip the presenter.
+`WalletPickerModel` is the ordering and the filtering on their own, if you
+would rather draw the sheet.
+
+Detection is best effort. iOS answers only for schemes in
+`LSApplicationQueriesSchemes`, so an undeclared wallet reads as not installed
+and is offered anyway: one somebody holds that we failed to detect must still
+be reachable.
+
+The transports themselves live in
+[`ReclackWalletKitConnectors`](../walletkit-swift-connectors), a package of
+its own, so an app that brought its own wallet SDK links none of them.
+
 ## Where the session lives
 
 `KeychainSessionStore` by default, as one generic-password item with
